@@ -18,12 +18,37 @@ jobs:
           fail-on: block   # block | quarantine | alert
 ```
 
+## Which files it checks
+
+| ecosystem | files |
+|---|---|
+| npm | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` |
+| PyPI | `requirements*.txt`, `Pipfile.lock`, `poetry.lock`, `uv.lock` |
+| Go | `go.sum` |
+
+By default the action checks every one of these it finds in `working-directory`.
+To choose, or to reach other folders, name them:
+`manifests: "web/yarn.lock api/uv.lock"`.
+
+A dependency file that could not be checked is never reported as `allow`. The
+verdict is `error` (exit code 4) and the build fails when:
+
+- a path in `manifests` does not exist, or is not a file the action reads;
+- the repository has only the binary `bun.lockb`: run
+  `bun install --save-text-lockfile` and commit `bun.lock`;
+- `cli-version` pins a release before 1.4.73 and the lockfile is from yarn, pnpm
+  or bun.
+
+A repository with no dependency files at all passes, and the job summary says
+there was nothing to check.
+
 ## Workflow and AI-agent checks (`code-scan`)
 
 In `scan` mode the action also runs two offline checks of the CLI (no API call,
 nothing uploaded):
 
-- `xyz code-scan ci .github`: what GitHub runs. Known-compromised actions
+- `xyz code-scan ci .`: what GitHub runs, which is your workflows and your local
+  actions in any folder (`uses: ./tools/helper`). Known-compromised actions
   (`actions-cool/issues-helper`, `tj-actions/changed-files` before 46.0.1,
   `reviewdog/action-setup@v1`), unpinned actions in workflows anyone can trigger
   from an issue or discussion, `${{ github.event... }}` script injection,
@@ -94,10 +119,15 @@ What `protect` does (it runs `xyz ci protect --format github`):
   (`<clear/>` plus the proxy source; private feeds are kept, nuget.org is
   removed) and the go env file, for tools that ignore the environment;
 - with `network-lock: true` (Linux/macOS runners with sudo), maps
-  registry.npmjs.org, registry.yarnpkg.com, pypi.org, files.pythonhosted.org
-  and proxy.golang.org to `0.0.0.0` in `/etc/hosts`. github.com,
-  sum.golang.org, the NuGet hosts (not lockable yet) and CyberXYZ hosts are
-  never touched.
+  registry.npmjs.org, registry.yarnpkg.com, pypi.org, files.pythonhosted.org,
+  proxy.golang.org and static.crates.io to `0.0.0.0` in `/etc/hosts`. github.com,
+  sum.golang.org, index.crates.io (a publish job reads it), the NuGet hosts
+  (not lockable yet) and CyberXYZ hosts are never touched.
+
+The action never runs Python code from your repository: it installs the scanner in
+a new folder with Python's isolated mode, and only the steps that call the
+CyberXYZ API receive `api-key`. As with any secret, do not combine it with
+`pull_request_target` and a checkout of the pull request's code.
 
 If the CyberXYZ API is unreachable or the key is wrong, `protect` prints a
 warning and the job continues unprotected; it never breaks your build. Set
@@ -127,9 +157,9 @@ Notes:
 | `strict` | `false` | protect: fail the step if the proxy could not be configured |
 | `cli-version` | `>=1.4.66,<1.5` | `cyberxyz-scanner` to install: a pip range, an exact version (`1.4.70`), or `latest` |
 | `fail-on` | `block` | scan: `block`, `quarantine` or `alert` |
-| `manifests` | auto-detect | scan: space-separated manifest paths |
+| `manifests` | auto-detect | scan: space-separated manifest paths; one that cannot be checked is an error |
 | `working-directory` | `.` | scan: where to auto-detect manifests; also the repository root code-scan reads |
-| `code-scan` | `true` | scan: also run `xyz code-scan ci` (on `.github`) and `xyz code-scan agents` |
+| `code-scan` | `true` | scan: also run `xyz code-scan ci` (workflows and local actions) and `xyz code-scan agents` |
 | `ci-fail-on` | `critical` | scan: lowest `code-scan ci` severity that fails the build (`critical`, `high`, `medium`, `low`, `none`); v2 will default to `high` |
 | `agents-fail-on` | `high` | scan: lowest `code-scan agents` severity that fails the build |
 | `python-version` | `3.11` | scan: Python used to run the CLI |

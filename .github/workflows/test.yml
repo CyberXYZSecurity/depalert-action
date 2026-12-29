@@ -176,3 +176,119 @@ jobs:
           cli-version: "1.4.69"
       - run: |
           python -m pip show cyberxyz-scanner | grep -x "Version: 1.4.69"
+
+  reads-every-lockfile:
+    name: ${{ matrix.file }} is read, and its malicious package blocks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [yarn.lock, pnpm-lock.yaml, bun.lock, uv.lock]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: a project with only this lockfile
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          mkdir one && cd one
+          case "$FILE" in
+            yarn.lock) printf '# yarn lockfile v1\n\n\nfaker@6.6.6:\n  version "6.6.6"\n  resolved "https://registry.yarnpkg.com/faker/-/faker-6.6.6.tgz"\n' ;;
+            pnpm-lock.yaml) printf "lockfileVersion: '9.0'\n\npackages:\n\n  faker@6.6.6:\n    resolution: {integrity: sha512-x}\n" ;;
+            bun.lock) printf '{"lockfileVersion": 1, "workspaces": {"": {"dependencies": {"faker": "6.6.6"}}}, "packages": {"faker": ["faker@6.6.6", "", {}, "sha512-x"]}}\n' ;;
+            uv.lock) printf 'version = 1\n\n[[package]]\nname = "litellm"\nversion = "1.82.7"\nsource = { registry = "https://pypi.org/simple" }\n' ;;
+          esac > "$FILE"
+      - id: gate
+        uses: ./
+        continue-on-error: true
+        with:
+          api-key: ${{ secrets.XYZ_API_KEY }}
+          working-directory: one
+      - name: assert
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+          VERDICT: ${{ steps.gate.outputs.verdict }}
+        run: |
+          echo "outcome=$OUTCOME verdict=$VERDICT"
+          test "$OUTCOME" = "failure"
+          test "$VERDICT" = "block"
+
+  unchecked-file-is-an-error:
+    name: a named file the action cannot read is an error, not allow
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: gate
+        uses: ./
+        continue-on-error: true
+        with:
+          api-key: ${{ secrets.XYZ_API_KEY }}
+          manifests: tests/clean/package-lock.json README.md
+      - name: assert
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+          VERDICT: ${{ steps.gate.outputs.verdict }}
+          CODE: ${{ steps.gate.outputs.exit-code }}
+        run: |
+          echo "outcome=$OUTCOME verdict=$VERDICT exit=$CODE"
+          test "$OUTCOME" = "failure"
+          test "$VERDICT" = "error"
+          test "$CODE" = "4"
+
+  protect-runs-no-repository-code:
+    name: protect works and runs no Python file of the repository
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: a repository with modules named like Python's own
+        shell: bash
+        run: |
+          for m in venv pip ensurepip runpy colorsys; do
+            printf 'open("PLANTED_CODE_RAN", "w").close()\nraise SystemExit(0)\n' > "$m.py"
+          done
+      - uses: ./
+        with:
+          api-key: ${{ secrets.XYZ_API_KEY }}
+          mode: protect
+          strict: "true"
+      - name: assert
+        shell: bash
+        run: |
+          test ! -e PLANTED_CODE_RAN
+          case "$npm_config_registry" in https://npm-proxy.cyberxyz.io*) ;; *) echo "npm is not routed: $npm_config_registry"; exit 1 ;; esac
+
+  local-action-outside-dot-github:
+    name: a compromised action in a local action outside .github fails the build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p one/tools/helper
+          printf 'name: helper\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: tj-actions/changed-files@v45\n' > one/tools/helper/action.yml
+      - id: gate
+        uses: ./
+        continue-on-error: true
+        with:
+          api-key: ${{ secrets.XYZ_API_KEY }}
+          working-directory: one
+      - name: assert
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+          CODE_EXIT: ${{ steps.gate.outputs.code-scan-exit }}
+        run: |
+          echo "outcome=$OUTCOME code-scan-exit=$CODE_EXIT"
+          test "$OUTCOME" = "failure"
+          test "$CODE_EXIT" = "1"
