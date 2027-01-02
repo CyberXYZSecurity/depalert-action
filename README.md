@@ -44,7 +44,7 @@ there was nothing to check.
 
 ## Workflow and AI-agent checks (`code-scan`)
 
-In `scan` mode the action also runs two offline checks of the CLI (no API call,
+In `scan` mode the action also runs two offline checks of xyz Scanner (no API call,
 nothing uploaded):
 
 - `xyz code-scan ci .`: what GitHub runs, which is your workflows and your local
@@ -74,6 +74,31 @@ Accept a reviewed finding with
 `.xyz-ignore.yml` for strict JSON such as `.claude/settings.json` (see the CLI
 README). `code-scan: "false"` turns both checks off; a `cli-version` without
 `xyz code-scan agents` skips that check with a warning.
+
+## The GitHub Actions you use (`report-actions`)
+
+A hijacked action runs with your secrets, as `tj-actions/changed-files` did in March 2025. In
+`scan` mode the action runs `xyz ci actions`, which asks CyberXYZ about the actions your
+workflows use:
+
+- one that is compromised now fails the build;
+- one whose incident is over is a note in the log;
+- when one is compromised later, your organization is warned in the CyberXYZ Dashboard, with
+  the repositories that use it.
+
+**What is sent:** the name of the repository, and the name and version of each action, such
+as `actions/checkout` and `v4`. No code, no file names, no inputs and no secrets. Local
+actions (`./x`), container images and actions of the repository's own owner are not sent. An
+action that another owner keeps is, even when it is private; its name is stored for your
+organization only. We delete what a repository sent 180 days after its last report.
+
+**To turn it off**, set `report-actions: "false"`. Nothing is sent then. To see the list
+first, run `xyz ci actions --show`, which sends nothing.
+
+The workflows are read in the repository's top folder, whatever `working-directory` is, together
+with the local actions they run. If CyberXYZ does not answer, the log says that the actions were not checked and the build
+goes on. The offline `code-scan` above still looks for the compromised actions it knows. The
+check needs `cyberxyz-scanner` 1.4.116 or newer and skips itself on an older one.
 
 ## Route the job's own installs through CyberXYZ (`mode: protect`)
 
@@ -162,6 +187,7 @@ Notes:
 | `code-scan` | `true` | scan: also run `xyz code-scan ci` (workflows and local actions) and `xyz code-scan agents` |
 | `ci-fail-on` | `critical` | scan: lowest `code-scan ci` severity that fails the build (`critical`, `high`, `medium`, `low`, `none`); v2 will default to `high` |
 | `agents-fail-on` | `high` | scan: lowest `code-scan agents` severity that fails the build |
+| `report-actions` | `true` | scan: check the actions your workflows use against the current list and be warned later; `false` sends nothing |
 | `python-version` | `3.11` | scan: Python used to run the CLI |
 | `api-url` | `https://api.cyberxyz.io` | API base URL |
 

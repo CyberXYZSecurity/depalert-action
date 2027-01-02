@@ -17,6 +17,10 @@
 # known-compromised action) and agents on high, so existing v1 users are not
 # broken by findings their workflows already had; everything else is printed.
 # Thresholds: ci-fail-on, agents-fail-on. code-scan: "false" turns both off.
+# And it runs `xyz ci actions`, which sends the names and versions of the
+# actions the workflows use to CyberXYZ: the build fails when one is compromised
+# now, and the organization is warned when one is later. report-actions: "false"
+# turns it off, and nothing is sent.
 # A future v2 will default ci-fail-on to high.
 # mode: protect routes the job's own npm / pip / uv / yarn / go / NuGet
 # installs through the CyberXYZ proxy; put it before your install steps and
@@ -82,6 +86,10 @@ inputs:
     description: "Lowest `xyz code-scan ci` severity that fails the build: critical (default in v1: a known-compromised action) | high | medium | low | none. Lower findings are printed. A future v2 will default this to high."
     required: false
     default: "critical"
+  report-actions:
+    description: "scan mode: check the GitHub Actions your workflows use against the current list of compromised ones, and be warned when one is compromised later. Sends the repository name and the name and version of each action; no code, file names, inputs or secrets. true (default) or false (nothing is sent)."
+    required: false
+    default: "true"
   agents-fail-on:
     description: "Lowest `xyz code-scan agents` severity that fails the build: critical | high (default) | medium | low | none. Medium findings (a hook that runs a repo script, with no other sign of a worm drop) are printed either way."
     required: false
@@ -97,6 +105,9 @@ outputs:
   code-scan-exit:
     description: "code-scan ci + agents: 0 nothing at or above ci-fail-on / agents-fail-on, 1 findings, 2+ could not run. Empty when code-scan is off."
     value: ${{ steps.codescan.outputs.exit }}
+  actions-exit:
+    description: "xyz ci actions: 0 no action known to be compromised now, 1 at least one, 4 could not check (a warning, the build goes on). Empty when report-actions is off or cli-version is too old."
+    value: ${{ steps.actions.outputs.exit }}
 
 runs:
   using: "composite"
@@ -306,6 +317,36 @@ runs:
         if [ "$worst" = 0 ]; then r="nothing at or above ci $CI_FAIL_ON / agents $AGENTS_FAIL_ON"; else r="exit $worst, see the log"; fi
         echo "### CyberXYZ code-scan (ci, agents): $r" >> "$GITHUB_STEP_SUMMARY"
 
+    # Which actions the workflows use, by name and version, against the current
+    # list. Never fails itself. No answer is a warning, not a failure: the offline
+    # check above has already looked for the compromised actions it knows.
+    - id: actions
+      if: inputs.mode == 'scan' && inputs.report-actions == 'true'
+      shell: bash
+      env:
+        XYZ_API_KEY: ${{ inputs.api-key }}
+        XYZ_API_URL: ${{ inputs.api-url }}
+      run: |
+        set +e
+        unset PYTHONPATH PYTHONHOME
+        # Not working-directory: the workflows are in the repository's top folder.
+        cd "$GITHUB_WORKSPACE"
+        if ! xyz ci actions --help >/dev/null 2>&1; then
+          echo "xyz ci actions needs cyberxyz-scanner 1.4.116 or newer (cli-version), skipped"
+          exit 0
+        fi
+        echo "xyz ci actions ."
+        xyz ci actions .
+        rc=$?
+        case "$rc" in
+          0) r="none of them is known to be compromised now" ;;
+          1) r="**a compromised action is in use**, see the log" ;;
+          *) rc=4; r="not checked, see the log"
+             echo "::warning title=CyberXYZ Gate::the GitHub Actions in your workflows were NOT checked against the current list, see the log" ;;
+        esac
+        echo "exit=$rc" >> "$GITHUB_OUTPUT"
+        echo "### CyberXYZ, GitHub Actions in use: $r" >> "$GITHUB_STEP_SUMMARY"
+
     - name: gate
       # mode guard: when scan is skipped its outputs are empty, and '' != '0'.
       if: inputs.mode == 'scan' && steps.scan.outputs.exit != '0'
@@ -323,4 +364,11 @@ runs:
         CODE_EXIT: ${{ steps.codescan.outputs.exit }}
       run: |
         echo "::error title=CyberXYZ code-scan::findings at or above ci-fail-on ($CI_FAIL_ON) in the workflows and local actions or agents-fail-on ($AGENTS_FAIL_ON) in the AI-agent / editor autorun files (exit $CODE_EXIT), see the code-scan output above"
+        exit 1
+
+    - name: actions gate
+      if: inputs.mode == 'scan' && steps.actions.outputs.exit == '1'
+      shell: bash
+      run: |
+        echo "::error title=CyberXYZ Gate::a workflow uses a GitHub Action that is compromised, see the output of xyz ci actions above"
         exit 1
